@@ -181,6 +181,7 @@ class WarningActivity : AppCompatActivity() {
     private var isPrimaryUnlockActionReady = false
     private var isConfirmOnly = false
     private var isOpenedInApp = false
+    private var isReturnToUnderlying = false
     private var isUnlockMethodLost = false
     private var lostUnlockMethodTimer: CountDownTimer? = null
 
@@ -223,6 +224,10 @@ class WarningActivity : AppCompatActivity() {
         val mode = intent.getIntExtra("mode", 0)
         isConfirmOnly = intent.getBooleanExtra(EXTRA_CONFIRM_ONLY, false)
         isOpenedInApp = intent.getBooleanExtra(EXTRA_OPENED_IN_APP, false)
+        isReturnToUnderlying = intent.getBooleanExtra(EXTRA_RETURN_TO_UNDERLYING, false)
+        if (isReturnToUnderlying && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            setTranslucent(false)
+        }
 
         val warningScreenConfig = Gson().fromJson<AppBlockerWarningScreenConfig>(
             intent.getStringExtra("warning_config"),
@@ -268,6 +273,15 @@ class WarningActivity : AppCompatActivity() {
         }
 
         binding = DialogWarningOverlayBinding.inflate(layoutInflater)
+        if (isReturnToUnderlying) {
+            binding.warningScrim.setBackgroundColor(
+                MaterialColors.getColor(
+                    binding.warningScrim,
+                    com.google.android.material.R.attr.colorSurface,
+                    Color.BLACK
+                )
+            )
+        }
         // "Never unlock" protects the blocked content, not the switch that turns the blocker off.
         val isProceedDisabled = warningScreenConfig.isProceedDisabled && !isConfirmOnly
         isFocusGoalRequired = warningScreenConfig.isFocusGoalRequirementEnabled
@@ -625,9 +639,11 @@ class WarningActivity : AppCompatActivity() {
                             finalTime,
                             onDelivered = {
                                 try {
-                                    val launchPackage = intent.getStringExtra("launch_package") ?: it1
-                                    packageManager.getLaunchIntentForPackage(launchPackage)
-                                        ?.let(::startActivity)
+                                    if (!isReturnToUnderlying) {
+                                        val launchPackage = intent.getStringExtra("launch_package") ?: it1
+                                        packageManager.getLaunchIntentForPackage(launchPackage)
+                                            ?.let(::startActivity)
+                                    }
                                 } finally {
                                     closeWarningScreen()
                                 }
@@ -657,6 +673,8 @@ class WarningActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         val isSameWarning = !isConfirmOnly &&
             getIntent().getIntExtra("mode", 0) == intent.getIntExtra("mode", 0) &&
+            getIntent().getBooleanExtra(EXTRA_RETURN_TO_UNDERLYING, false) ==
+                intent.getBooleanExtra(EXTRA_RETURN_TO_UNDERLYING, false) &&
             listOf("result_id", "launch_package", "warning_config").all {
                 getIntent().getStringExtra(it) == intent.getStringExtra(it)
             }
@@ -1066,11 +1084,13 @@ class WarningActivity : AppCompatActivity() {
     // The card rises in first, then the message settles in a beat later so it is what the eye lands on.
     private fun playEntranceAnimation() {
         val density = resources.displayMetrics.density
-        binding.warningScrim.background?.mutate()?.let { scrim ->
-            ValueAnimator.ofInt(0, 255).apply {
-                duration = SCRIM_FADE_MS
-                addUpdateListener { scrim.alpha = it.animatedValue as Int }
-                start()
+        if (!isReturnToUnderlying) {
+            binding.warningScrim.background?.mutate()?.let { scrim ->
+                ValueAnimator.ofInt(0, 255).apply {
+                    duration = SCRIM_FADE_MS
+                    addUpdateListener { scrim.alpha = it.animatedValue as Int }
+                    start()
+                }
             }
         }
         binding.warningCard.apply {
@@ -1378,6 +1398,12 @@ class WarningActivity : AppCompatActivity() {
 
     private fun cancelWarning() {
         resetUnlockStreak()
+        if (isReturnToUnderlying) {
+            val intent = Intent(Intent.ACTION_MAIN)
+            intent.addCategory(Intent.CATEGORY_HOME)
+            intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+        }
         finishWarning()
     }
 
@@ -1460,6 +1486,8 @@ class WarningActivity : AppCompatActivity() {
         const val EXTRA_CONFIRM_ONLY = "confirm_only"
         /** Opened from Curbox's unlock button, so no blocked app waits behind it. */
         const val EXTRA_OPENED_IN_APP = "opened_in_app"
+        /** Return directly to the underlying blocked app on proceed instead of relaunching by package name. */
+        const val EXTRA_RETURN_TO_UNDERLYING = "return_to_underlying"
         private const val LOST_UNLOCK_METHOD_WAIT_MS = 5 * 60_000L
         private const val KEY_MATH_RETRY_ENDS_AT_MS = "math_retry_ends_at_ms"
         private const val URGE_SURF_PREFS = "urge_surf"

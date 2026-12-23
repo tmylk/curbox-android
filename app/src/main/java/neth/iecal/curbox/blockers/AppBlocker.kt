@@ -73,6 +73,12 @@ class AppBlocker(private val launcherSuspender: LauncherSuspender? = null) : Bas
         private const val BLOCK_COOLDOWN_MS = 1000
         private const val BLOCK_RECHECK_MS = 1200L
         private const val TARGET_EVENTS_MASK = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+
+        internal fun shouldCoverAppInPlace(
+            isWarningDialogHidden: Boolean,
+            isProceedDisabled: Boolean,
+            isShizukuAvailable: Boolean
+        ): Boolean = !isWarningDialogHidden && !isProceedDisabled && !isShizukuAvailable
     }
 
     private lateinit var prefs: SharedPreferences
@@ -669,11 +675,23 @@ class AppBlocker(private val launcherSuspender: LauncherSuspender? = null) : Bas
             Log.d("AppBlocker", "Showing warning screen for $packageName")
             notificationManager.stopTimer()
             usageDeadline = null
-            service.pressHome()
+            val isShizukuAvailable = try {
+                AppSuspendHelper.isShizukuAvailable()
+            } catch (_: Exception) {
+                false
+            }
+            val coverInPlace = shouldCoverAppInPlace(
+                isWarningDialogHidden = warningConfig.isWarningDialogHidden,
+                isProceedDisabled = warningConfig.isProceedDisabled,
+                isShizukuAvailable = isShizukuAvailable
+            )
+            if (!coverInPlace) {
+                service.pressHome()
+            }
             lastPackage = ""
 
             try {
-                if (packageName != service.packageName && AppSuspendHelper.isShizukuAvailable()) {
+                if (!coverInPlace && packageName != service.packageName && isShizukuAvailable) {
                     ShizukuRunner.executeCommand(
                         "am force-stop $packageName",
                         object : ShizukuRunner.CommandResultListener {})
@@ -701,13 +719,14 @@ class AppBlocker(private val launcherSuspender: LauncherSuspender? = null) : Bas
             shownWarning = warning
             hasWarningAppeared = false
 
-            handler.postDelayed({
+            val launchWarning = Runnable {
                 val dialogIntent = Intent(service, WarningActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or launchFlags or
                         Intent.FLAG_ACTIVITY_NO_ANIMATION
                     putExtra("mode", Constants.WARNING_SCREEN_MODE_APP_BLOCKER)
                     putExtra("result_id", groupId)
                     putExtra("launch_package", packageName)
+                    putExtra(WarningActivity.EXTRA_RETURN_TO_UNDERLYING, coverInPlace)
                     putExtra(EXTRA_COVERED_GROUPS, coveredGroupIds.toTypedArray())
                     putExtra(
                         "warning_config",
@@ -715,7 +734,12 @@ class AppBlocker(private val launcherSuspender: LauncherSuspender? = null) : Bas
                     )
                 }
                 service.startActivity(dialogIntent)
-            }, 100)
+            }
+            if (coverInPlace) {
+                handler.post(launchWarning)
+            } else {
+                handler.postDelayed(launchWarning, 100)
+            }
         }
     }
 
